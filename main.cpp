@@ -6,37 +6,34 @@
 #include <filesystem>
 #include <unordered_map>
 #include <iostream>
+#include <vector>
 
 #define WM_TRAYICON (WM_USER +1)
 #define ID_TRAY_ICON 1001
 
 #define MENU_EXIT 2999
-#define VOL_100 2100
-#define VOL_75 2075
-#define VOL_50 2050
-#define VOL_25 2025
+#define EDIT_OK 2001
+#define SET_VOL 2002
 #define VOL_0 2000
 
-#define CLICK_1 3001
-#define CLICK_2 3002
-#define CLICK_3 3003
-#define CLICK_4 3004
-#define CLICK_5 3005
-#define CLICK_6 3006
-#define CLICK_7 3007
+#define SOUND_ID_BASE 3001
 
 
 LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam);
 LRESULT CALLBACK KeyboardProc(int n_code, WPARAM w_param, LPARAM l_param);
+void ShowVolumeInput(HWND parent);
 int ChangeSound(const std::string path);
-void PlayKeySound(int key);
+void PlayKeySound(const int key);
+void RefreshSoundList();
+
+HWND g_input_win = NULL;
+HWND g_edit_box  = NULL;
 
 const int MAX_SOUNDS = 25;
 int next_sound = 0;
 ma_sound sound_instances[MAX_SOUNDS];
 ma_engine engine;
 int current_volume = 100;
-int current_sound = 1;
 bool key_down[256];
 
 const float MIN_RAND_PITCH = 0.925f;
@@ -45,15 +42,13 @@ std::random_device random_device;
 std::mt19937 gen(random_device());
 std::uniform_real_distribution<float> random_pitch(MIN_RAND_PITCH, MAX_RAND_PITCH);
 
-std::unordered_map<int, std::string> sounds = {
-    {1, "sounds\\creamy_1.mp3"},
-    {2, "sounds\\creamy_2.mp3"},
-    {3, "sounds\\creamy_3.mp3"},
-    {4, "sounds\\thocky.mp3"},
-    {5, "sounds\\mechanical_1.mp3"},
-    {6, "sounds\\mechanical_2.mp3"},
-    {7, "sounds\\burger.mp3"},
+struct SoundEntry {
+    std::string filepath;
+    std::string display_name;
 };
+
+std::vector<SoundEntry> sounds;
+std::string current_sound_path = "";
 
 
 int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine, int nShowCmd) {
@@ -90,19 +85,25 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     // add icon in hidden task bar icons
     Shell_NotifyIconA(NIM_ADD, &nid);
 
+    // prepare sound files
+    RefreshSoundList();
+    if (sounds.empty()) {
+        std::cerr << "No audio files found in sounds folder!";
+        return -1;
+    }
+
     // init sound engine
     if (ma_engine_init(NULL, &engine) != MA_SUCCESS) {
         std::cerr << "Failed to initialize miniaudio engine!";
         return -1;
     }
 
-    // load sounds
-    ma_result result = ma_sound_init_from_file(&engine, 
-        "sounds\\creamy_1.mp3", 
-        MA_SOUND_FLAG_DECODE, 
-        NULL, 
-        NULL, 
-        &sound_instances[0]
+    // load the first discovered sound
+    current_sound_path = sounds[0].filepath;
+    ma_result result = ma_sound_init_from_file(&engine,
+        current_sound_path.c_str(),
+        MA_SOUND_FLAG_DECODE,
+        NULL, NULL, &sound_instances[0]
     );
 
     if (result != MA_SUCCESS) {
@@ -150,27 +151,22 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT u_msg, WPARAM w_param, LPARAM l_para
         POINT cursor;
         GetCursorPos(&cursor);
 
-        HMENU vol_menu = CreatePopupMenu();
-        AppendMenuA(vol_menu, MF_STRING | (current_volume == 100 ? MF_CHECKED : 0), VOL_100, "100%"); // MF_CHECKED draws a checkmark next to the menu bar if the ternary is true 
-        AppendMenuA(vol_menu, MF_STRING | (current_volume == 75  ? MF_CHECKED : 0), VOL_75,  "75%");
-        AppendMenuA(vol_menu, MF_STRING | (current_volume == 50  ? MF_CHECKED : 0), VOL_50,  "50%");
-        AppendMenuA(vol_menu, MF_STRING | (current_volume == 25  ? MF_CHECKED : 0), VOL_25,  "25%");
-        AppendMenuA(vol_menu, MF_SEPARATOR, 0, NULL);
-        AppendMenuA(vol_menu, MF_STRING | (current_volume == 0   ? MF_CHECKED : 0), VOL_0, "Mute");
+        RefreshSoundList();
 
         HMENU sounds_menu = CreatePopupMenu();
-        AppendMenuA(sounds_menu, MF_STRING | (current_sound == 1 ? MF_CHECKED : 0), CLICK_1, "Creamy 1");
-        AppendMenuA(sounds_menu, MF_STRING | (current_sound == 2 ? MF_CHECKED : 0), CLICK_2, "Creamy 2");
-        AppendMenuA(sounds_menu, MF_STRING | (current_sound == 3 ? MF_CHECKED : 0), CLICK_3, "Creamy 3");
-        AppendMenuA(sounds_menu, MF_STRING | (current_sound == 4 ? MF_CHECKED : 0), CLICK_4, "Thocky 1");
-        AppendMenuA(sounds_menu, MF_STRING | (current_sound == 5 ? MF_CHECKED : 0), CLICK_5, "Mechanical 1");
-        AppendMenuA(sounds_menu, MF_STRING | (current_sound == 6 ? MF_CHECKED : 0), CLICK_6, "Mechanical 2");
-        AppendMenuA(sounds_menu, MF_STRING | (current_sound == 7 ? MF_CHECKED : 0), CLICK_7, "Burger");
+        for (size_t i = 0; i < sounds.size(); i++) {
+            UINT flags = MF_STRING | (sounds[i].filepath == current_sound_path ? MF_CHECKED : 0);
+            AppendMenuA(sounds_menu, flags, SOUND_ID_BASE + static_cast<UINT>(i), sounds[i].display_name.c_str());
+        }
+
+        if (sounds.empty()) {
+            AppendMenuA(sounds_menu, MF_STRING | MF_GRAYED, 0, "(No sounds found)");
+        }
 
 
         HMENU main_menu = CreatePopupMenu();
-        AppendMenuA(main_menu, MF_POPUP, (UINT_PTR)vol_menu, "Volume");
         AppendMenuA(main_menu, MF_POPUP, (UINT_PTR)sounds_menu, "Sounds");
+        AppendMenuA(main_menu, MF_STRING, EDIT_OK, "Set volume %");
         AppendMenuA(main_menu, MF_SEPARATOR, 0, NULL);
         AppendMenuA(main_menu, MF_STRING, MENU_EXIT, "Exit");
 
@@ -179,18 +175,40 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT u_msg, WPARAM w_param, LPARAM l_para
         PostMessage(hwnd, WM_NULL, 0, 0);
         DestroyMenu(main_menu);
 
-        if (cmd >= VOL_0 && cmd <= VOL_100) {
-            current_volume = cmd - VOL_0; // converts ID (such as 2075) directly to 75
-            ma_engine_set_volume(&engine, current_volume / 100.0f);
-        } else if (cmd >= CLICK_1 && cmd <= CLICK_7) {
-            int selected = cmd - CLICK_1 + 1;
-            if (ChangeSound(sounds[selected]) == 0) {
-                current_sound = selected;
+        if (cmd >= SOUND_ID_BASE && cmd <= SOUND_ID_BASE + static_cast<int>(sounds.size() - 1)) {
+            int index = cmd - SOUND_ID_BASE;
+            if (ChangeSound(sounds[index].filepath) == 0) {
+                current_sound_path = sounds[index].filepath;
             }
+        } else if (cmd == EDIT_OK) {
+            ShowVolumeInput(hwnd);
         } else if (cmd == MENU_EXIT) {
             PostQuitMessage(0);
         }
+
+        return 0;
     }
+
+    if (u_msg == WM_COMMAND && LOWORD(w_param) == SET_VOL && hwnd == g_input_win) {
+        char buffer[16];
+        GetWindowTextA(g_edit_box, buffer, sizeof(buffer));
+
+        int value = std::atoi(buffer);
+        if (value < 0) value = 0;
+        if (value > 100) value = 100;
+
+        current_volume = value;
+        ma_engine_set_volume(&engine, current_volume / 100.0f);
+        DestroyWindow(g_input_win);
+        return 0;
+    }
+
+    if (u_msg == WM_DESTROY && hwnd == g_input_win) {
+        g_input_win = NULL;
+        g_edit_box = NULL;
+        return 0;
+    }
+
     return DefWindowProc(hwnd, u_msg, w_param, l_param);
 }
 
@@ -242,7 +260,7 @@ int ChangeSound(const std::string path) {
     return 0;
 }
 
-void PlayKeySound(int key) {
+void PlayKeySound(const int key) {
     float pitch_subtraction = 0.0f;
     switch (key)
     {
@@ -276,4 +294,87 @@ void PlayKeySound(int key) {
     ma_sound_seek_to_pcm_frame(current_sound, 0);
     ma_sound_set_pitch(current_sound, random_pitch(gen) - pitch_subtraction);
     ma_sound_start(current_sound);
+}
+
+void ShowVolumeInput(HWND parent) {
+    if (g_input_win) {
+        SetForegroundWindow(g_input_win);
+        return;
+    }
+
+    HINSTANCE h_inst = GetModuleHandle(NULL);
+    static bool registered = false;
+    if (!registered) {
+        WNDCLASSA wc = {};
+        wc.lpfnWndProc = WindowProc;
+        wc.hInstance = h_inst;
+        wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
+        wc.lpszClassName = "VolumeInputBox";
+        RegisterClassA(&wc);
+        registered = true;
+    }
+
+    POINT cursor;
+    GetCursorPos(&cursor);
+
+    g_input_win = CreateWindowExA(
+        WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+        "VolumeInputBox", 
+        "Volume (0-100)",
+        WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+        cursor.x - 100, cursor.y - 90, 200, 95,
+        parent, 
+        NULL, 
+        h_inst, 
+        NULL
+    );
+
+    g_edit_box = CreateWindowExA(
+        WS_EX_CLIENTEDGE, 
+        "EDIT", 
+        std::to_string(current_volume).c_str(),
+        WS_CHILD | WS_VISIBLE | ES_NUMBER | ES_AUTOHSCROLL,
+        12, 14, 95, 24,
+        g_input_win, 
+        (HMENU)EDIT_OK, 
+        h_inst, 
+        NULL
+    );
+
+    CreateWindowExA(
+        0, 
+        "BUTTON", 
+        "OK",
+        WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
+        115, 14, 60, 24,
+        g_input_win, 
+        (HMENU)SET_VOL,
+        h_inst, 
+        NULL
+    );
+
+    SetFocus(g_edit_box);
+    SendMessage(g_edit_box, EM_SETSEL, 0, -1);
+}
+
+void RefreshSoundList() {
+    sounds.clear();
+    std::filesystem::path folder = "sounds";
+    if (!std::filesystem::exists(folder)) return;
+
+    for (const auto& entry : std::filesystem::directory_iterator(folder)) {
+        if (!entry.is_regular_file()) continue;
+
+        std::string ext = entry.path().extension().string();
+        for (char &c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+
+        if (ext == ".mp3") {
+            sounds.push_back({
+                entry.path().string(),
+                entry.path().stem().string()
+        });
+        } else {
+            std::cerr << "Only mp3 files are accepted!";
+        }
+    }
 }
