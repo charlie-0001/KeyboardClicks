@@ -4,3 +4,5 @@ pixel art icon that I made, and adjusting the settings. You're welcome.
 
 I suggest that you create a shortcut of this or use the one I gave you if you plan on using
 this.
+
+This is windows only.
